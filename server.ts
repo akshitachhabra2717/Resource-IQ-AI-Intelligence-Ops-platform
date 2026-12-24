@@ -1,12 +1,13 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { createServer as createViteServer } from 'vite';
 
-import { db } from './src/db/index.ts';
+import { db, databaseMode } from './src/db/index.ts';
 import {
   DEPARTMENTS,
   ROLES,
@@ -20,7 +21,19 @@ import {
   users,
 } from './src/db/schema.ts';
 import { ensureDemoDataSeeded } from './src/db/seed.ts';
-import { requireAuth, requireRole, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  DEFAULT_ADMIN_EMAIL,
+  requireAuth,
+  requireRole,
+  toAppUser,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
+import {
+  hashPassword,
+  signWorkspaceSession,
+  verifyPassword,
+} from './src/lib/workspace-auth.ts';
+import { getSessionSecret } from './src/lib/session-secret.ts';
 import { runSupervisorPipeline } from './src/services/agents.ts';
 import { computeTfIdfCosine, rankEmployeesForProblem } from './src/services/similarity.ts';
 import { getGeminiClient } from './src/services/gemini.ts';
@@ -57,11 +70,137 @@ app.get('/api/health', (_req: Request, res: Response) => {
     ok: true,
     service: 'ResourceIQ API',
     aiConfigured: Boolean(getGeminiClient()),
+    storage: databaseMode,
     googleAdapters: {
       gmail: 'mock',
       calendar: 'mock',
     },
   });
+});
+
+// ---------------------------------------------------------------------------
+// Workspace email/password sign-in. Works on any host (no Firebase OAuth
+// authorized-domain requirement, no service-account credentials).
+// ---------------------------------------------------------------------------
+const workspaceCredentialsSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .min(3, 'Enter your email address.')
+    .max(200, 'Email address is too long.')
+    .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, 'Enter a valid email address.'),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters.')
+    .max(200, 'Password is too long.'),
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Enter your full name.')
+    .max(80, 'Name is too long.')
+    .optional(),
+});
+
+// Used to equalize work when an email is unknown during login.
+const DUMMY_PASSWORD_HASH = hashPassword('resourceiq-timing-guard');
+
+async function issueWorkspaceSession(user: { uid: string; email: string }): Promise<string> {
+  const secret = await getSessionSecret();
+  return signWorkspaceSession({ uid: user.uid, email: user.email }, secret);
+}
+
+app.post('/api/auth/register', async (req: Request, res: Response) => {
+  const parsed = workspaceCredentialsSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({
+      error: parsed.error.issues[0]?.message ?? 'Invalid account details.',
+    });
+    return;
+  }
+
+  const email = parsed.data.email.toLowerCase();
+  const displayName = parsed.data.name?.trim() || email.split('@')[0] || 'Workspace User';
+
+  try {
+    await ensureSeededOnce();
+
+    const existing = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
+    if (existing.length > 0) {
+      res.status(409).json({
+        error: 'An account already exists for this email. Sign in instead.',
+      });
+      return;
+    }
+
+    const [{ count }] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(users);
+    const isBootstrapAdmin = email === DEFAULT_ADMIN_EMAIL || count === 0;
+
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid: `local:${randomUUID()}`,
+        email,
+        name: displayName,
+        role: isBootstrapAdmin ? 'admin' : 'employee',
+        department: isBootstrapAdmin ? 'Management' : 'IT',
+        passwordHash: hashPassword(parsed.data.password),
+      })
+      .returning();
+
+    await db.insert(auditLogs).values({
+      actorName: created.name,
+      actorEmail: created.email,
+      actorRole: created.role,
+      action: 'user.registered',
+      entityType: 'auth',
+      entityId: String(created.id),
+      details: `Created workspace account (${created.role}, ${created.department}) via email and password.`,
+    });
+
+    const token = await issueWorkspaceSession(created);
+    res.status(201).json({ token, user: toAppUser(created) });
+  } catch (err) {
+    console.error('POST /api/auth/register error:', err);
+    res.status(500).json({ error: 'Unable to create a workspace account right now.' });
+  }
+});
+
+app.post('/api/auth/login', async (req: Request, res: Response) => {
+  const parsed = workspaceCredentialsSchema.omit({ name: true }).safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Enter your email address and password.' });
+    return;
+  }
+
+  const email = parsed.data.email.toLowerCase();
+
+  try {
+    await ensureSeededOnce();
+
+    const rows = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const row = rows[0];
+    const passwordMatches = verifyPassword(
+      parsed.data.password,
+      row?.passwordHash ?? DUMMY_PASSWORD_HASH,
+    );
+
+    if (!row || !row.passwordHash || !passwordMatches) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const token = await issueWorkspaceSession(row);
+    res.json({ token, user: toAppUser(row) });
+  } catch (err) {
+    console.error('POST /api/auth/login error:', err);
+    res.status(500).json({ error: 'Unable to sign in right now.' });
+  }
 });
 
 // Current authenticated user profile
@@ -1037,7 +1176,9 @@ async function startServer() {
   const port = Number(process.env['PORT'] ?? 3000);
   const isProd = process.env['NODE_ENV'] === 'production';
 
-  if (!isProd) {
+  if (!isProd && process.env['API_ONLY'] === 'true') {
+    // API-only mode (used by integration tests); no SPA middleware.
+  } else if (!isProd) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

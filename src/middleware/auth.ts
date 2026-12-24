@@ -34,7 +34,7 @@ export const DEFAULT_ADMIN_EMAIL = (
   process.env['RESOURCEIQ_ADMIN_EMAIL'] || 'akshitachhabra2717@gmail.com'
 ).toLowerCase();
 
-function toAppUser(row: typeof users.$inferSelect): AppUser {
+export function toAppUser(row: typeof users.$inferSelect): AppUser {
   return {
     id: row.id,
     uid: row.uid,
