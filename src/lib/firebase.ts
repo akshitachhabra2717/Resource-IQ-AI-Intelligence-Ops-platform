@@ -8,6 +8,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getWorkspaceToken } from './workspace-session.ts';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
@@ -22,10 +23,17 @@ export const logOut = () => signOut(auth);
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
-  if (!user) {
+  let token = getWorkspaceToken();
+  if (user) {
+    try {
+      token = await user.getIdToken();
+    } catch {
+      // Keep the stored workspace session token if Firebase cannot refresh.
+    }
+  }
+  if (!token) {
     throw new Error('You must be signed in to perform this action.');
   }
-  const token = await user.getIdToken();
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {

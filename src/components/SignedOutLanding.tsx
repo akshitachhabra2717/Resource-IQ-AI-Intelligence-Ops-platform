@@ -1,8 +1,15 @@
+import { useState, type FormEvent } from 'react';
 import { ShieldCheck, GitBranch, SearchCheck, BarChart3 } from 'lucide-react';
 
 interface SignedOutLandingProps {
   onSignIn: () => void;
   onRedirectSignIn?: () => void;
+  onWorkspaceAuth: (
+    mode: 'login' | 'register',
+    email: string,
+    password: string,
+    name?: string,
+  ) => Promise<void> | void;
   isSigningIn: boolean;
   notice: string | null;
 }
@@ -10,10 +17,30 @@ interface SignedOutLandingProps {
 export function SignedOutLanding({
   onSignIn,
   onRedirectSignIn,
+  onWorkspaceAuth,
   isSigningIn,
   notice,
 }: SignedOutLandingProps) {
-  return (
+  const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleWorkspaceSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (isSubmitting || isSigningIn) return;
+    setIsSubmitting(true);
+    try {
+      await onWorkspaceAuth(mode, email.trim(), password, mode === 'register' ? name.trim() : undefined);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const busy = isSubmitting || isSigningIn;
+
+  return:
     <div className="min-h-screen bg-[#070B16] text-slate-100 flex flex-col">
       {/* Clean 3-zone top bar */}
       <header className="w-full border-b border-slate-800/80 px-6 lg:px-10 h-16 flex items-center justify-between gap-8">
@@ -86,6 +113,90 @@ export function SignedOutLanding({
               <span className="text-xs text-slate-400">
                 Role-based workspace access backed by PostgreSQL
               </span>
+            </div>
+
+            <div className="mb-6 rounded-xl border border-slate-800/80 bg-[#0D1426]/70 p-5">
+              <p className="text-xs font-semibold text-slate-200 mb-1">
+                Or use a workspace account
+              </p>
+              <p className="text-[11px] text-slate-400 mb-4">
+                Works on any domain without Google OAuth configuration. New accounts start as employees; the first account becomes the workspace admin.
+              </p>
+              <form onSubmit={handleWorkspaceSubmit} className="space-y-3">
+                {mode === 'register' && (
+                  <div>
+                    <label htmlFor="workspace-name" className="block text-[11px] font-medium text-slate-300 mb-1">
+                      Full name
+                    </label>
+                    <input
+                      id="workspace-name"
+                      name="name"
+                      type="text"
+                      autoComplete="name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      required
+                      minLength={2}
+                      placeholder="Ananya Verma"
+                      className="w-full rounded-lg bg-[#070B16] border border-slate-700 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                    />
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="workspace-email" className="block text-[11px] font-medium text-slate-300 mb-1">
+                    Work email
+                  </label>
+                  <input
+                    id="workspace-email"
+                    name="email"
+                    type="email"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    placeholder="you@company.com"
+                    className="w-full rounded-lg bg-[#070B16] border border-slate-700 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="workspace-password" className="block text-[11px] font-medium text-slate-300 mb-1">
+                    Password
+                  </label>
+                  <input
+                    id="workspace-password"
+                    name="password"
+                    type="password"
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    minLength={8}
+                    placeholder="At least 8 characters"
+                    className="w-full rounded-lg bg-[#070B16] border border-slate-700 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-violet-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full py-2 px-3 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {isSubmitting
+                    ? 'Please wait…'
+                    : mode === 'login'
+                      ? 'Sign in to workspace'
+                      : 'Create workspace account'}
+                </button>
+              </form>
+              <button
+                type="button"
+                onClick={() => setMode(mode === 'login' ? 'register' : 'login')}
+                disabled={busy}
+                className="mt-3 text-[11px] font-medium text-violet-300 hover:text-violet-200 cursor-pointer disabled:opacity-60"
+              >
+                {mode === 'login'
+                  ? 'Need an account? Create one'
+                  : 'Already have an account? Sign in'}
+              </button>
             </div>
 
             {notice && (
