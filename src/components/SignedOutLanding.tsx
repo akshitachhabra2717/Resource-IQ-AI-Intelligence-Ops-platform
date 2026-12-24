@@ -40,7 +40,7 @@ export function SignedOutLanding({
 
   const busy = isSubmitting || isSigningIn;
 
-  return:
+  return (
     <div className="min-h-screen bg-[#070B16] text-slate-100 flex flex-col">
       {/* Clean 3-zone top bar */}
       <header className="w-full border-b border-slate-800/80 px-6 lg:px-10 h-16 flex items-center justify-between gap-8">
