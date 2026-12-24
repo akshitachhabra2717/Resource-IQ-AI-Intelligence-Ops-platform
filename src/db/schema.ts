@@ -33,7 +33,13 @@ export const users = pgTable('users', {
   role: text('role').notNull().default('employee'),
   department: text('department').notNull().default('IT'),
   avatarUrl: text('avatar_url'),
+  passwordHash: text('password_hash'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const appSettings = pgTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
 });
 
 export const employees = pgTable('employees', {
