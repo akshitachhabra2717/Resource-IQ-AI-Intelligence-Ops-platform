@@ -5,7 +5,6 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { and, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { createServer as createViteServer } from 'vite';
 
 import { db, databaseMode } from './src/db/index.ts';
 import {
@@ -1179,6 +1178,7 @@ async function startServer() {
   if (!isProd && process.env['API_ONLY'] === 'true') {
     // API-only mode (used by integration tests); no SPA middleware.
   } else if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1197,7 +1197,14 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start ResourceIQ server:', err);
-  process.exit(1);
-});
+// Serverless platforms (Vercel) import this module as a request handler and
+// must not start a long-lived listener. Local/container hosts still do.
+export { app };
+export default app;
+
+if (!process.env['VERCEL']) {
+  startServer().catch((err) => {
+    console.error('Failed to start ResourceIQ server:', err);
+    process.exit(1);
+  });
+}

@@ -31,6 +31,16 @@ Environment variables (documented in `.env.example`):
 - `SQL_ADMIN_USER`, `SQL_ADMIN_PASSWORD` — Schema push credentials used by `src/db/drizzle.config.ts`.
 - `RESOURCEIQ_ADMIN_EMAIL` — Optional bootstrap admin email granted `admin` role on first sign-in.
 
+## Deploying on Vercel
+
+This repo includes `vercel.json`, so Vercel builds the Vite frontend to `dist` and runs the Express API (`server.ts`) as one serverless function via `api/index.ts` — the Dockerfile is not used on Vercel.
+
+1. Push this repo to GitHub, then import it at vercel.com/new (framework preset: **Vite**; the settings come from `vercel.json`).
+2. Add a hosted Postgres database, e.g. Neon or Vercel Postgres, and set its connection string as `DATABASE_URL` in Vercel → Settings → Environment Variables (tables are created automatically on first boot). On Vercel, without a database the embedded store falls back to in-memory and data disappears between cold starts.
+3. Add `RESOURCEIQ_SESSION_SECRET` (any long random string), `GEMINI_API_KEY` (optional, enables AI triage), and `RESOURCEIQ_ADMIN_EMAIL` (optional) in the same settings page.
+4. Deploy, then use workspace email/password sign-up on the Vercel URL (first account becomes admin). Google sign-in additionally requires adding the Vercel domain under Firebase → Authentication → Settings → Authorized domains.
+5. Or via CLI: `npx vercel` (preview) / `npx vercel --prod` (production).
+
 ## Security Safeguards
 
 - Server-side cryptographic verification of Firebase ID tokens on all `/api/*` data routes.

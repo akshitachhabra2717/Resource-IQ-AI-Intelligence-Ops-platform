@@ -15,24 +15,35 @@ declare global {
 export type Database = NodePgDatabase<typeof schema>;
 
 const sqlHost = (process.env['SQL_HOST'] ?? '').trim();
+const sqlUrl = (process.env['DATABASE_URL'] ?? process.env['POSTGRES_URL'] ?? '').trim();
+const sqlSsl = ['true', '1', 'require', 'prefer', 'verify'].includes(
+  (process.env['SQL_SSL'] ?? '').trim().toLowerCase(),
+);
 
 /**
  * cloud-sql: a configured PostgreSQL server via SQL_HOST/SQL_USER/... (AI Studio / Cloud SQL).
  * embedded:  an in-process PostgreSQL-compatible PGlite instance so the app
  *            works without external database credentials.
  */
-export const databaseMode: 'cloud-sql' | 'embedded' = sqlHost ? 'cloud-sql' : 'embedded';
+export const databaseMode: 'cloud-sql' | 'embedded' =
+  sqlHost || sqlUrl ? 'cloud-sql' : 'embedded';
 
 function createCloudSqlPool(): Pool {
   if (!global._postgresPool) {
-    global._postgresPool = new Pool({
-      host: process.env['SQL_HOST'],
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
-      max: 10,
-      connectionTimeoutMillis: 15000,
-    });
+    const ssl = sqlSsl ? { rejectUnauthorized: false } : undefined;
+    global._postgresPool = new Pool(
+      sqlUrl
+        ? { connectionString: sqlUrl, ssl, max: 5, connectionTimeoutMillis: 15000 }
+        : {
+            host: process.env['SQL_HOST'],
+            user: process.env['SQL_USER'],
+            password: process.env['SQL_PASSWORD'],
+            database: process.env['SQL_DB_NAME'],
+            ssl,
+            max: 5,
+            connectionTimeoutMillis: 15000,
+          },
+    );
 
     global._postgresPool.on('error', (err) => {
       console.error('Unexpected PostgreSQL pool error:', err);
@@ -69,7 +80,11 @@ async function openEmbeddedDatabase(): Promise<PGlite> {
 
 async function initDatabase(): Promise<Database> {
   if (databaseMode === 'cloud-sql') {
-    return drizzleNodePostgres(createCloudSqlPool(), { schema });
+    const pool = createCloudSqlPool();
+    // Self-bootstrap tables on hosted Postgres (Neon/Vercel Postgres/Cloud SQL).
+    // SCHEMA_DDL is idempotent so this is safe across serverless cold starts.
+    await pool.query(SCHEMA_DDL);
+    return drizzleNodePostgres(pool, { schema });
   }
 
   const client = await openEmbeddedDatabase();
