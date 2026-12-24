@@ -1,9 +1,19 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
 import { eq, sql } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
 import { db } from '../db/index.ts';
 import { auditLogs, users, type UserRole } from '../db/schema.ts';
+import {
+  getFirebaseProjectId,
+  parseJwt,
+  verifyFirebaseIdToken,
+  type FirebaseTokenClaims,
+} from '../lib/firebase-token.ts';
+import {
+  WORKSPACE_SESSION_ISSUER,
+  verifyWorkspaceSession,
+  type WorkspaceSessionClaims,
+} from '../lib/workspace-auth.ts';
+import { getSessionSecret } from '../lib/session-secret.ts';
 
 export interface AppUser {
   id: number;
@@ -16,15 +26,27 @@ export interface AppUser {
 }
 
 export interface AuthRequest extends Request {
-  firebaseUser?: DecodedIdToken;
+  firebaseUser?: FirebaseTokenClaims;
   appUser?: AppUser;
 }
 
-const DEFAULT_ADMIN_EMAIL = (
+export const DEFAULT_ADMIN_EMAIL = (
   process.env['RESOURCEIQ_ADMIN_EMAIL'] || 'akshitachhabra2717@gmail.com'
 ).toLowerCase();
 
-export async function syncAppUser(decoded: DecodedIdToken): Promise<AppUser> {
+function toAppUser(row: typeof users.$inferSelect): AppUser {
+  return {
+    id: row.id,
+    uid: row.uid,
+    email: row.email,
+    name: row.name,
+    role: row.role as UserRole,
+    department: row.department,
+    avatarUrl: row.avatarUrl,
+  };
+}
+
+export async function syncAppUser(decoded: FirebaseTokenClaims): Promise<AppUser> {
   try {
     const email = (decoded.email ?? '').toLowerCase();
     const displayName = decoded.name || email.split('@')[0] || 'Enterprise User';
@@ -51,15 +73,7 @@ export async function syncAppUser(decoded: DecodedIdToken): Promise<AppUser> {
         .where(eq(users.id, current.id))
         .returning();
 
-      return {
-        id: updated.id,
-        uid: updated.uid,
-        email: updated.email,
-        name: updated.name,
-        role: updated.role as UserRole,
-        department: updated.department,
-        avatarUrl: updated.avatarUrl,
-      };
+      return toAppUser(updated);
     }
 
     const [{ count }] = await db
@@ -96,19 +110,46 @@ export async function syncAppUser(decoded: DecodedIdToken): Promise<AppUser> {
       details: `Provisioned workspace account (${created.role}, ${created.department}) via Firebase Auth.`,
     });
 
-    return {
-      id: created.id,
-      uid: created.uid,
-      email: created.email,
-      name: created.name,
-      role: created.role as UserRole,
-      department: created.department,
-      avatarUrl: created.avatarUrl,
-    };
+    return toAppUser(created);
   } catch (error) {
     console.error('Database user sync failed:', error);
     throw new Error('Authentication profile sync failed.', { cause: error });
   }
+}
+
+/** Resolve the workspace user for a signed workspace session token. */
+export async function getWorkspaceUser(claims: WorkspaceSessionClaims): Promise<AppUser> {
+  const rows = await db.select().from(users).where(eq(users.uid, claims.uid)).limit(1);
+  if (rows.length === 0) {
+    throw new Error('Workspace account no longer exists.');
+  }
+  return toAppUser(rows[0]);
+}
+
+/**
+ * Verifies a bearer token issued either by Firebase Auth (Google sign-in) or by
+ * the workspace email/password sign-in, and returns the backing workspace user.
+ */
+export async function authenticateToken(token: string): Promise<AppUser> {
+  const parsed = parseJwt(token);
+  if (!parsed) {
+    throw new Error('Malformed bearer token.');
+  }
+
+  const issuer = typeof parsed.payload['iss'] === 'string' ? parsed.payload['iss'] : '';
+
+  if (issuer === WORKSPACE_SESSION_ISSUER) {
+    const secret = await getSessionSecret();
+    const claims = verifyWorkspaceSession(token, secret);
+    return getWorkspaceUser(claims);
+  }
+
+  if (issuer === `https://securetoken.google.com/${getFirebaseProjectId()}`) {
+    const decoded = await verifyFirebaseIdToken(token, { projectId: getFirebaseProjectId() });
+    return syncAppUser(decoded);
+  }
+
+  throw new Error('Unrecognized token issuer.');
 }
 
 export const requireAuth = async (
@@ -129,9 +170,7 @@ export const requireAuth = async (
   }
 
   try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    req.firebaseUser = decoded;
-    req.appUser = await syncAppUser(decoded);
+    req.appUser = await authenticateToken(token);
     next();
   } catch (error) {
     console.error('Token verification failed:', error);

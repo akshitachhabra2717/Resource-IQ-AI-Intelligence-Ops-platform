@@ -1,12 +1,29 @@
-import { drizzle } from 'drizzle-orm/node-postgres';
+import fs from 'node:fs';
+import path from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { drizzle as drizzleNodePostgres, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
+import { SCHEMA_DDL } from './bootstrap.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
+  var _pglite: PGlite | undefined;
 }
 
-export const createPool = () => {
+export type Database = NodePgDatabase<typeof schema>;
+
+const sqlHost = (process.env['SQL_HOST'] ?? '').trim();
+
+/**
+ * cloud-sql: a configured PostgreSQL server via SQL_HOST/SQL_USER/... (AI Studio / Cloud SQL).
+ * embedded:  an in-process PostgreSQL-compatible PGlite instance so the app
+ *            works without external database credentials.
+ */
+export const databaseMode: 'cloud-sql' | 'embedded' = sqlHost ? 'cloud-sql' : 'embedded';
+
+function createCloudSqlPool(): Pool {
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
       host: process.env['SQL_HOST'],
@@ -18,11 +35,47 @@ export const createPool = () => {
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      console.error('Unexpected PostgreSQL pool error:', err);
     });
   }
   return global._postgresPool;
-};
+}
 
-const pool = createPool();
-export const db = drizzle(pool, { schema });
+async function openEmbeddedDatabase(): Promise<PGlite> {
+  if (global._pglite) {
+    return global._pglite;
+  }
+
+  const dataDir =
+    (process.env['PGLITE_DIR'] ?? '').trim() || path.resolve(process.cwd(), '.data', 'pglite');
+
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const client = new PGlite(dataDir);
+    await client.waitReady;
+    global._pglite = client;
+    console.log(`ResourceIQ embedded Postgres storage ready at ${dataDir}`);
+    return client;
+  } catch (error) {
+    console.warn(
+      `Embedded storage directory ${dataDir} is unavailable (${(error as Error).message}); using in-memory storage instead.`,
+    );
+    const client = new PGlite('memory://');
+    await client.waitReady;
+    global._pglite = client;
+    return client;
+  }
+}
+
+async function initDatabase(): Promise<Database> {
+  if (databaseMode === 'cloud-sql') {
+    return drizzleNodePostgres(createCloudSqlPool(), { schema });
+  }
+
+  const client = await openEmbeddedDatabase();
+  await client.exec(SCHEMA_DDL);
+  // PGlite and node-postgres share the same pg-core query builder surface.
+  return drizzlePglite(client, { schema }) as unknown as Database;
+}
+
+export const db: Database = await initDatabase();
