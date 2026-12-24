@@ -23,6 +23,11 @@ import {
   checkRedirectResult,
   logOut,
 } from './lib/firebase.ts';
+import {
+  clearWorkspaceToken,
+  getWorkspaceToken,
+  setWorkspaceToken,
+} from './lib/workspace-session.ts';
 import type {
   AppUser,
   DashboardPayload,
@@ -107,17 +112,28 @@ export default function App() {
   const syncProfile = useCallback(async () => {
     try {
       const res = await authFetch('/api/me');
-      if (!res.ok) {
-        throw new Error('Unable to verify session with server.');
+      const data = (await res.json().catch(() => ({}))) as {
+        user?: AppUser;
+        error?: string;
+      };
+      if (res.status === 401) {
+        clearWorkspaceToken();
       }
-      const data = await res.json();
+      if (!res.ok || !data.user) {
+        throw new Error(data.error || 'Unable to verify session with server.');
+      }
       setCurrentUser(data.user);
       setAuthNotice(null);
       await loadWorkspaceData();
     } catch (err) {
       console.error('Profile sync error:', err);
       setCurrentUser(null);
-      setAuthNotice('Could not complete workspace sign-in. Please try again.');
+      const detail = err instanceof Error ? err.message : '';
+      setAuthNotice(
+        detail
+          ? `Could not complete workspace sign-in: ${detail}`
+          : 'Could not complete workspace sign-in. Please try again.',
+      );
     }
   }, [loadWorkspaceData]);
 
@@ -157,7 +173,7 @@ export default function App() {
     });
 
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser) {
+      if (fbUser || getWorkspaceToken()) {
         await syncProfile();
       } else {
         setCurrentUser(null);
@@ -193,7 +209,44 @@ export default function App() {
     }
   };
 
+  const handleWorkspaceAuth = async (
+    mode: 'login' | 'register',
+    email: string,
+    password: string,
+    name?: string,
+  ) => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      const res = await fetch(
+        mode === 'register' ? '/api/auth/register' : '/api/auth/login',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password, ...(name ? { name } : {}) }),
+        },
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.token) {
+        throw new Error(data.error || 'Unable to sign in. Please try again.');
+      }
+      setWorkspaceToken(data.token);
+      await syncProfile();
+    } catch (err) {
+      console.error('Workspace sign-in failed:', err);
+      setAuthNotice(
+        err instanceof Error ? err.message : 'Unable to sign in. Please try again.',
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
   const handleLogout = async () => {
+    clearWorkspaceToken();
     await logOut();
     setCurrentUser(null);
     setDashboard(null);
@@ -230,6 +283,7 @@ export default function App() {
       <SignedOutLanding
         onSignIn={handleLogin}
         onRedirectSignIn={showRedirectFallback ? handleRedirectLogin : undefined}
+        onWorkspaceAuth={handleWorkspaceAuth}
         isSigningIn={isSigningIn}
         notice={authNotice}
       />
