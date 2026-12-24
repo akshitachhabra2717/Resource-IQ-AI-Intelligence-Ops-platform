@@ -15,7 +15,14 @@ import {
   X,
   Loader2,
 } from 'lucide-react';
-import { auth, authFetch, signInWithGoogle, logOut } from './lib/firebase.ts';
+import {
+  auth,
+  authFetch,
+  signInWithGoogle,
+  signInWithGoogleRedirect,
+  checkRedirectResult,
+  logOut,
+} from './lib/firebase.ts';
 import type {
   AppUser,
   DashboardPayload,
@@ -114,7 +121,41 @@ export default function App() {
     }
   }, [loadWorkspaceData]);
 
+  const [showRedirectFallback, setShowRedirectFallback] = useState(false);
+
+  const formatAuthError = useCallback((err: unknown): string => {
+    const code = (err as { code?: string })?.code ?? '';
+    const message = (err as { message?: string })?.message ?? '';
+    switch (code) {
+      case 'auth/popup-blocked':
+        setShowRedirectFallback(true);
+        return 'Your browser blocked the Google sign-in pop-up. Allow pop-ups for this site, open the preview in a new browser tab, or use Redirect Sign-In below (code: auth/popup-blocked).';
+      case 'auth/popup-closed-by-user':
+        setShowRedirectFallback(true);
+        return 'The Google sign-in pop-up closed before finishing. If it closed automatically in the embedded preview, open the app in a new browser tab or try Redirect Sign-In below (code: auth/popup-closed-by-user).';
+      case 'auth/cancelled-popup-request':
+        return 'A previous sign-in window was already open. Wait a moment and click Sign in with Google once (code: auth/cancelled-popup-request).';
+      case 'auth/unauthorized-domain':
+        return `This domain (${window.location.hostname}) is not authorized for Google Sign-In in Firebase Authentication. Add it under Firebase Console → Authentication → Settings → Authorized domains (code: auth/unauthorized-domain).`;
+      case 'auth/operation-not-allowed':
+        return 'Google Sign-In is not enabled in this Firebase project yet. Enable the Google provider in Firebase Console → Authentication → Sign-in method (code: auth/operation-not-allowed).';
+      case 'auth/network-request-failed':
+        return 'Network request failed while contacting Google Sign-In. Check your connection or browser privacy extensions (code: auth/network-request-failed).';
+      default:
+        setShowRedirectFallback(true);
+        return `Google Sign-In failed${code ? ` (${code})` : ''}${message ? `: ${message}` : '. Please allow pop-ups or open the app in a new tab and try again.'}`;
+    }
+  }, []);
+
   useEffect(() => {
+    checkRedirectResult().catch((err: unknown) => {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code) {
+        console.error('Redirect Sign-In failed:', err);
+        setAuthNotice(formatAuthError(err));
+      }
+    });
+
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (fbUser) {
         await syncProfile();
@@ -124,17 +165,30 @@ export default function App() {
       setIsCheckingAuth(false);
     });
     return unsubscribe;
-  }, [syncProfile]);
+  }, [syncProfile, formatAuthError]);
 
   const handleLogin = async () => {
     setIsSigningIn(true);
     setAuthNotice(null);
+    setShowRedirectFallback(false);
     try {
       await signInWithGoogle();
     } catch (err) {
       console.error('Google Sign-In failed:', err);
-      setAuthNotice('Sign-in was cancelled or blocked. Please allow pop-ups and try again.');
+      setAuthNotice(formatAuthError(err));
     } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleRedirectLogin = async () => {
+    setIsSigningIn(true);
+    setAuthNotice(null);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      console.error('Google Redirect Sign-In failed:', err);
+      setAuthNotice(formatAuthError(err));
       setIsSigningIn(false);
     }
   };
@@ -175,6 +229,7 @@ export default function App() {
     return (
       <SignedOutLanding
         onSignIn={handleLogin}
+        onRedirectSignIn={showRedirectFallback ? handleRedirectLogin : undefined}
         isSigningIn={isSigningIn}
         notice={authNotice}
       />

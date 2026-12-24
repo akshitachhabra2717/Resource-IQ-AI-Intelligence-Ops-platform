@@ -2,12 +2,14 @@ import { ShieldCheck, GitBranch, SearchCheck, BarChart3 } from 'lucide-react';
 
 interface SignedOutLandingProps {
   onSignIn: () => void;
+  onRedirectSignIn?: () => void;
   isSigningIn: boolean;
   notice: string | null;
 }
 
 export function SignedOutLanding({
   onSignIn,
+  onRedirectSignIn,
   isSigningIn,
   notice,
 }: SignedOutLandingProps) {
@@ -89,9 +91,19 @@ export function SignedOutLanding({
             {notice && (
               <div
                 role="alert"
-                className="mb-6 px-4 py-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-sm text-rose-200"
+                className="mb-6 px-4 py-3 rounded-lg bg-rose-950/60 border border-rose-800/70 text-sm text-rose-200 space-y-3"
               >
-                {notice}
+                <p>{notice}</p>
+                {onRedirectSignIn && (
+                  <button
+                    type="button"
+                    onClick={onRedirectSignIn}
+                    disabled={isSigningIn}
+                    className="px-3.5 py-1.5 rounded-md bg-slate-100 hover:bg-white text-slate-900 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    Try Redirect Sign-In instead
+                  </button>
+                )}
               </div>
             )}
 
